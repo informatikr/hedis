@@ -241,6 +241,7 @@ jobs:
           cluster-announce-ip 127.0.0.1
           cluster-announce-port $port
           cluster-announce-bus-port 1$port
+          cluster-bus-port-protected-mode no
           EOF
            redis-server /redis-cluster/$port/redis.conf &
           done
