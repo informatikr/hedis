@@ -1273,7 +1273,27 @@ testSet7 = testCase "Set" $ do
         setCondition         = Just Nx,
         setKeepTTL           = False
     } >>=? "henlo"
-    return ()
+
+    setOpts "hello" "should-not-overwrite" defaultSetOpts { setCondition = Just Nx }
+        >>= assertSetConditionFailed
+    get "hello" >>=? Just "henlo"
+
+    setOpts "missing-xx" "value" defaultSetOpts { setCondition = Just Xx }
+        >>= assertSetConditionFailed
+    get "missing-xx" >>=? Nothing
+
+    setOptsSafe "hello" "safe-should-not-overwrite" defaultSetOptsSafe { setConditionSafe = Just Nx }
+        >>=? Nothing
+    get "hello" >>=? Just "henlo"
+
+    setOptsSafe "missing-safe-xx" "value" defaultSetOptsSafe { setConditionSafe = Just Xx }
+        >>=? Nothing
+    get "missing-safe-xx" >>=? Nothing
+  where
+    assertSetConditionFailed = \case
+        Left (Bulk Nothing) -> pure ()
+        Left reply -> liftIO $ HUnit.assertFailure $ "Expected nil response for unmet NX/XX condition, got: " ++ show reply
+        Right status -> liftIO $ HUnit.assertFailure $ "Expected unmet NX/XX condition to fail, got status: " ++ show status
 
 testZAdd7 :: Test
 testZAdd7 = testCase "ZADD" $ do

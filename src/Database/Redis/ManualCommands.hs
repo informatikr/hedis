@@ -1770,6 +1770,32 @@ defaultSetOpts = SetOpts
   , setKeepTTL = False
   }
 
+-- |TTL mode for @SET@ that follows Redis command grammar.
+--
+-- At most one of these options can be present in a single @SET@ command.
+data SetExpiration
+    = SetSeconds Integer
+    | SetMilliseconds Integer
+    | SetUnixSeconds Integer
+    | SetUnixMilliseconds Integer
+    | SetKeepTTL
+    deriving (Show, Eq)
+
+-- |Type-safe optional arguments for @SET@.
+--
+-- This matches command syntax: @[NX|XX] [EX seconds|PX milliseconds|EXAT unix-time-seconds|PXAT unix-time-milliseconds|KEEPTTL]@.
+data SetOptsSafe = SetOptsSafe
+    { setConditionSafe :: Maybe Condition
+    , setExpirationSafe :: Maybe SetExpiration
+    } deriving (Show, Eq)
+
+-- |Redis default 'SetOptsSafe'. Equivalent to omitting all optional parameters.
+defaultSetOptsSafe :: SetOptsSafe
+defaultSetOptsSafe = SetOptsSafe
+    { setConditionSafe = Nothing
+    , setExpirationSafe = Nothing
+    }
+
 internalSetOptsToArgs :: SetOpts -> [ByteString]
 internalSetOptsToArgs SetOpts{..} = concat [ex, px, exat, pxat, keepttl, condition]
   where
@@ -1780,6 +1806,24 @@ internalSetOptsToArgs SetOpts{..} = concat [ex, px, exat, pxat, keepttl, conditi
     keepttl = ["KEEPTTL" | setKeepTTL]
     condition = map encode $ maybeToList setCondition
 
+internalSetOptsSafeToArgs :: SetOptsSafe -> [ByteString]
+internalSetOptsSafeToArgs opts = condition ++ expiration
+  where
+    (condition, expiration) = internalSetOptsSafeParts opts
+
+internalSetOptsSafeParts :: SetOptsSafe -> ([ByteString], [ByteString])
+internalSetOptsSafeParts SetOptsSafe{..} = (condition, expiration)
+  where
+    condition = map encode $ maybeToList setConditionSafe
+    expiration =
+        case setExpirationSafe of
+            Nothing -> []
+            Just (SetSeconds seconds) -> ["EX", encode seconds]
+            Just (SetMilliseconds milliseconds) -> ["PX", encode milliseconds]
+            Just (SetUnixSeconds seconds) -> ["EXAT", encode seconds]
+            Just (SetUnixMilliseconds milliseconds) -> ["PXAT", encode milliseconds]
+            Just SetKeepTTL -> ["KEEPTTL"]
+
 setOpts
     :: (RedisCtx m f)
     => ByteString -- ^ key
@@ -1787,6 +1831,14 @@ setOpts
     -> SetOpts
     -> m (f Status)
 setOpts key value opts = sendRequest $ ["SET", key, value] ++ internalSetOptsToArgs opts
+
+setOptsSafe
+    :: (RedisCtx m f)
+    => ByteString -- ^ key
+    -> ByteString -- ^ value
+    -> SetOptsSafe
+    -> m (f (Maybe Status))
+setOptsSafe key value opts = sendRequest $ ["SET", key, value] ++ internalSetOptsSafeToArgs opts
 
 setGet
     :: (RedisCtx m f)
@@ -1802,6 +1854,17 @@ setGetOpts
     -> SetOpts
     -> m (f ByteString)
 setGetOpts key value opts = sendRequest $ ["SET", key, value, "GET"] ++ internalSetOptsToArgs opts
+
+setGetOptsSafe
+    :: (RedisCtx m f)
+    => ByteString -- ^ key
+    -> ByteString -- ^ value
+    -> SetOptsSafe
+    -> m (f ByteString)
+setGetOptsSafe key value opts =
+    sendRequest $ ["SET", key, value] ++ condition ++ ["GET"] ++ expiration
+  where
+    (condition, expiration) = internalSetOptsSafeParts opts
 
 -- |Atomically sets multiple string keys with an optional shared expiration in a single operation (<https://redis.io/commands/msetex>).
 --
