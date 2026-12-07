@@ -442,10 +442,15 @@ psetex,
 Condition(..),
 SetOpts(..),
 defaultSetOpts,
-set, -- |Set the string value of a key (<http://redis.io/commands/set>). The Redis command @SET@ is split up into 'set', 'setOpts', 'setGet', 'setGetOpts'. Since Redis 1.0.0
-setOpts, -- |Set the string value of a key (<http://redis.io/commands/set>). The Redis command @SET@ is split up into 'set', 'setOpts', 'setGet', 'setGetOpts'. Since Redis 1.0.0
-setGet, -- |Set the string value of a key (<http://redis.io/commands/set>). The Redis command @SET@ is split up into 'set', 'setOpts', 'setGet', 'setGetOpts'. Since Redis 1.0.0
-setGetOpts, -- |Set the string value of a key (<http://redis.io/commands/set>). The Redis command @SET@ is split up into 'set', 'setOpts', 'setGet', 'setGetOpts'. Since Redis 1.0.0
+SetExpiration(..),
+SetOptsSafe(..),
+defaultSetOptsSafe,
+set, -- |Set the string value of a key (<http://redis.io/commands/set>). The Redis command @SET@ is split up into 'set', 'setOpts', 'setOptsSafe', 'setGet', 'setGetOpts', 'setGetOptsSafe'. Since Redis 1.0.0
+setOpts, -- |Set the string value of a key (<http://redis.io/commands/set>). The Redis command @SET@ is split up into 'set', 'setOpts', 'setOptsSafe', 'setGet', 'setGetOpts', 'setGetOptsSafe'. Since Redis 1.0.0
+setOptsSafe, -- |Set the string value of a key (<http://redis.io/commands/set>). The Redis command @SET@ is split up into 'set', 'setOpts', 'setOptsSafe', 'setGet', 'setGetOpts', 'setGetOptsSafe'. Since Redis 1.0.0
+setGet, -- |Set the string value of a key (<http://redis.io/commands/set>). The Redis command @SET@ is split up into 'set', 'setOpts', 'setOptsSafe', 'setGet', 'setGetOpts', 'setGetOptsSafe'. Since Redis 1.0.0
+setGetOpts, -- |Set the string value of a key (<http://redis.io/commands/set>). The Redis command @SET@ is split up into 'set', 'setOpts', 'setOptsSafe', 'setGet', 'setGetOpts', 'setGetOptsSafe'. Since Redis 1.0.0
+setGetOptsSafe, -- |Set the string value of a key (<http://redis.io/commands/set>). The Redis command @SET@ is split up into 'set', 'setOpts', 'setOptsSafe', 'setGet', 'setGetOpts', 'setGetOptsSafe'. Since Redis 1.0.0
 setbit,
 setex,
 setnx,
