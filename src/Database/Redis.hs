@@ -8,6 +8,7 @@ module Database.Redis (
     -- | To create a connection one need to contruct a 'ConnectInfo' record.
     -- The easiest way to do this is to use the 'parseConnectInfo' function, which takes a URL and returns a 'ConnectInfo' record.
     ConnectInfo(..),
+    ProtocolMode(..),
     ConnectAddr(..),
     defaultConnectInfo, parseConnectInfo,
     disconnect,
@@ -141,6 +142,7 @@ import Database.Redis.Connection
     , connectCluster
     , defaultConnectInfo
     , ConnectInfo(..)
+    , ProtocolMode(..)
     , disconnect
     , checkedConnect
     , connect
