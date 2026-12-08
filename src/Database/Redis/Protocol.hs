@@ -1,22 +1,15 @@
-{-# LANGUAGE CPP #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module Database.Redis.Protocol (Reply(..), reply, renderRequest) where
 
-import Prelude hiding (error, take)
-#if __GLASGOW_HASKELL__ < 710
-import Control.Applicative
-#endif
 import Control.DeepSeq
-import Scanner (Scanner)
-import qualified Scanner
 import Data.ByteString.Char8 (ByteString)
-import GHC.Generics
 import qualified Data.ByteString.Char8 as B
-import qualified Data.Text.Encoding as Text
-import qualified Data.Text.Read as Text
-import Control.Monad (replicateM)
+import qualified Data.ByteString.Lazy as LB
+import Data.RESP (RespExpr(..), RespMessage(..), parseMessage)
+import GHC.Generics
+import Scanner (Scanner)
 
 -- |Low-level representation of replies from the Redis server.
 data Reply = SingleLine ByteString
@@ -49,63 +42,48 @@ crlf :: ByteString
 crlf = "\r\n"
 
 ------------------------------------------------------------------------------
--- Reply parsers
+-- Reply parser
 --
 {-# INLINE reply #-}
 reply :: Scanner Reply
-reply = do
-  c <- Scanner.anyChar8
-  case c of
-    '+' -> string
-    '-' -> error
-    ':' -> integer
-    '$' -> bulk
-    '*' -> multi
-    _ -> fail "Unknown reply type"
+reply = respMessageToReply <$> parseMessage
 
-{-# INLINE string #-}
-string :: Scanner Reply
-string = SingleLine <$> line
+respMessageToReply :: RespMessage -> Reply
+respMessageToReply (RespReply expr) = respExprToReply expr
+respMessageToReply (RespPush pushType payload)
+  -- Keep pub/sub push messages wire-compatible with existing pub/sub decoder,
+  -- i.e. ["message", chan, payload], ["subscribe", chan, count], etc.
+  | pushType == "pubsub" = MultiBulk (Just (map respExprToReply payload))
+  -- Preserve non-pubsub push frames in a generic array-like shape.
+  | otherwise = MultiBulk (Just (SingleLine pushType : map respExprToReply payload))
 
-{-# INLINE error #-}
-error :: Scanner Reply
-error = Error <$> line
+respExprToReply :: RespExpr -> Reply
+respExprToReply expr =
+  case expr of
+    RespString s -> SingleLine s
+    RespBlob s -> Bulk (Just s)
+    RespStreamingBlob s -> Bulk (Just (LB.toStrict s))
+    RespStringError e -> Error e
+    RespBlobError e -> Error e
+    RespArray rs -> MultiBulk (Just (map respExprToReply rs))
+    RespInteger n -> Integer (fromIntegral n)
+    RespNull -> Bulk Nothing
+    RespBool True -> Integer 1
+    RespBool False -> Integer 0
+    RespDouble d -> Bulk (Just (doubleToRedisString d))
+    RespVerbatimString s -> Bulk (Just s)
+    RespVerbatimMarkdown s -> Bulk (Just s)
+    RespBigInteger i -> Bulk (Just (showBS i))
+    RespMap kvs -> MultiBulk (Just (concatMap flatten kvs))
+      where
+        flatten (k, v) = [respExprToReply k, respExprToReply v]
+    RespSet rs -> MultiBulk (Just (map respExprToReply rs))
+    RespAttribute _ inner -> respExprToReply inner
 
-{-# INLINE integer #-}
-integer :: Scanner Reply
-integer = Integer <$> integral
 
-{-# INLINE bulk #-}
-bulk :: Scanner Reply
-bulk = Bulk <$> do
-  len <- integral
-  if len < 0
-    then return Nothing
-    else Just <$> Scanner.take len <* eol
-
--- don't inline it to break the circle between reply and multi
-{-# NOINLINE multi #-}
-multi :: Scanner Reply
-multi = MultiBulk <$> do
-  len <- integral
-  if len < 0
-    then return Nothing
-    else Just <$> replicateM len reply
-
-{-# INLINE integral #-}
-integral :: Integral i => Scanner i
-integral = do
-  str <- line
-  case Text.signed Text.decimal (Text.decodeUtf8 str) of
-    Left err -> fail (show err)
-    Right (l, _) -> return l
-
-{-# INLINE line #-}
-line :: Scanner ByteString
-line = Scanner.takeWhileChar8 (/= '\r') <* eol
-
-{-# INLINE eol #-}
-eol :: Scanner ()
-eol = do
-  Scanner.char8 '\r'
-  Scanner.char8 '\n'
+doubleToRedisString :: Double -> ByteString
+doubleToRedisString d
+  | isInfinite d && d > 0 = "+inf"
+  | isInfinite d && d < 0 = "-inf"
+  | isNaN d = "nan"
+  | otherwise = showBS d
