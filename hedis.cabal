@@ -149,6 +149,24 @@ benchmark hedis-benchmark
     if flag(dev)
       ghc-prof-options: -auto-all
 
+benchmark hedis-bench-protocol
+    default-language: Haskell2010
+    type: exitcode-stdio-1.0
+    main-is: benchmark/BenchProtocol.hs
+    build-depends:
+        base == 4.*,
+        bytestring,
+        deepseq,
+        hedis,
+        optparse-applicative,
+        process,
+        time >= 1.2
+    ghc-options: -Wall -rtsopts -threaded
+    if flag(dev)
+      ghc-options: -Werror
+    if flag(dev)
+      ghc-prof-options: -auto-all
+
 test-suite hedis-test
     default-language: Haskell2010
     type: exitcode-stdio-1.0
