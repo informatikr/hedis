@@ -4386,6 +4386,14 @@ ping
     => m (f Status)
 ping  = sendRequest (["PING"] )
 
+-- |Switch protocol mode to RESP3 and receive the HELLO reply map.
+--
+-- This helper is primarily used internally during connection setup.
+hello
+    :: (RedisCtx m f)
+    => m (f Reply)
+hello = sendRequest ["HELLO", "3"]
+
 -- https://redis.io/commands/cluster-info/
 data ClusterInfoResponse = ClusterInfoResponse
   { clusterInfoResponseState :: ClusterInfoResponseState,
