@@ -6,7 +6,7 @@ module Main where
 
 import Control.Concurrent
 import Control.DeepSeq (force)
-import Control.Exception (evaluate)
+import Control.Exception (SomeException, evaluate, throwIO, try)
 import Control.Monad (forM_, forM, when)
 import Control.Monad.IO.Class (liftIO)
 import qualified Data.ByteString as BS
@@ -210,21 +210,23 @@ splitOps total nThreads =
 
 runWorkers :: [IO Int] -> IO Int
 runWorkers workerActs = do
-  results <- newMVar ([] :: [Int])
+  results <- newMVar ([] :: [Either SomeException Int])
   sigs <- forM workerActs $ \act -> do
     startSig <- newEmptyMVar
     doneSig <- newEmptyMVar
     _ <- forkIO $ do
             _ <- takeMVar startSig
-            r <- act
-            modifyMVar_ results (pure . (r :))
+            result <- try act
+            modifyMVar_ results (pure . (result :))
             putMVar doneSig ()
     pure (startSig, doneSig)
 
   forM_ sigs $ \(startSig, _) -> putMVar startSig ()
   forM_ sigs $ \(_, doneSig) -> takeMVar doneSig
   rs <- readMVar results
-  pure $! sum rs
+  case [e | Left e <- rs] of
+    (e:_) -> throwIO e
+    [] -> pure $! sum [v | Right v <- rs]
 
 warmup :: Config -> IO Int -> IO ()
 warmup cfg action = do

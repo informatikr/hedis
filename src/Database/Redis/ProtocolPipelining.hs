@@ -21,132 +21,180 @@ module Database.Redis.ProtocolPipelining (
 ) where
 
 import           Prelude
-import           Control.Exception (bracketOnError)
+import           Control.Concurrent (ThreadId, forkIO, killThread)
+import           Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, swapMVar)
+import           Control.Concurrent.STM
+import           Control.Exception (SomeException, bracketOnError, catch, throwIO, toException, try)
 import           Control.Monad
 import qualified Scanner
 import qualified Data.ByteString as S
-import           Data.IORef
 import qualified Network.TLS as TLS
-import           System.IO.Unsafe
+import           System.IO.Unsafe (unsafeInterleaveIO)
 
 import           Database.Redis.Protocol
 import qualified Database.Redis.ConnectionContext as CC
 import           Database.Redis.Hooks
 
+type ReplySlot = TMVar (Either SomeException Reply)
+
+data ReplyItem
+  = Await ReplySlot
+  | Ready Reply
+  | Failed SomeException
+
 data Connection = Conn
-  { connCtx        :: CC.ConnectionContext -- ^ Connection socket-handle.
-  , connReplies    :: IORef [Reply] -- ^ Reply thunks for unsent requests.
-  , connPending    :: IORef [Reply]
-    -- ^ Reply thunks for requests "in the pipeline". Refers to the same list as
-    --   'connReplies', but can have an offset.
-  , connPendingCnt :: IORef Int
-    -- ^ Number of pending replies and thus the difference length between
-    --   'connReplies' and 'connPending'.
-    --   length connPending  - pendingCount = length connReplies
-  , hooks         :: Hooks
+  { connCtx          :: CC.ConnectionContext
+  , connReplies      :: TQueue ReplyItem
+  , connPending      :: TQueue ReplySlot
+  , connPendingCnt   :: TVar Int
+  , connReaderThread :: MVar (Maybe ThreadId)
+  , connClosed       :: TVar Bool
+  , hooks            :: Hooks
   }
 
+maxPendingReplies :: Int
+maxPendingReplies = 1000
+
+mkConn :: CC.ConnectionContext -> Hooks -> IO Connection
+mkConn connCtx hooks = do
+  connReplies <- newTQueueIO
+  connPending <- newTQueueIO
+  connPendingCnt <- newTVarIO 0
+  connReaderThread <- newMVar Nothing
+  connClosed <- newTVarIO False
+  pure Conn{..}
 
 fromCtx :: CC.ConnectionContext -> IO Connection
-fromCtx ctx = Conn ctx <$> newIORef [] <*> newIORef [] <*> newIORef 0 <*> pure defaultHooks
+fromCtx ctx = mkConn ctx defaultHooks
 
 fromCtxWithHooks :: CC.ConnectionContext -> Hooks -> IO Connection
-fromCtxWithHooks ctx hooks = Conn ctx <$> newIORef [] <*> newIORef [] <*> newIORef 0 <*> pure hooks
+fromCtxWithHooks ctx h = mkConn ctx h
 
 connect :: CC.ConnectAddr -> Maybe Int -> Maybe TLS.ClientParams -> IO Connection
 connect connectAddr timeoutOpt mTlsParams = connectWithHooks connectAddr timeoutOpt mTlsParams defaultHooks
 
 connectWithHooks :: CC.ConnectAddr -> Maybe Int -> Maybe TLS.ClientParams -> Hooks -> IO Connection
-connectWithHooks connectAddr timeoutOpt mTlsParams hooks =
-    bracketOnError
-        (CC.connect connectAddr timeoutOpt mTlsParams)
-        (CC.disconnect)
-        $ \connCtx -> do
-            connReplies <- newIORef []
-            connPending <- newIORef []
-            connPendingCnt <- newIORef 0
-            return Conn{..}
+connectWithHooks connectAddr timeoutOpt mTlsParams h =
+  bracketOnError
+    (CC.connect connectAddr timeoutOpt mTlsParams)
+    CC.disconnect
+    (`mkConn` h)
 
 beginReceiving :: Connection -> IO ()
-beginReceiving conn = do
-  rs <- connGetReplies conn
-  writeIORef (connReplies conn) rs
-  writeIORef (connPending conn) rs
+beginReceiving conn =
+  modifyMVar_ (connReaderThread conn) $ \case
+    Just tid -> pure (Just tid)
+    Nothing -> do
+      tid <- forkIO (readerMain conn)
+      pure (Just tid)
 
+-- |Close connection and stop reader loop.
 disconnect :: Connection -> IO ()
-disconnect Conn{..} = CC.disconnect connCtx
+disconnect conn@Conn{..} = do
+  let disconnEx = toException CC.ConnectionLost
+  atomically $ writeTVar connClosed True
+  failPendingSlots conn disconnEx
+  atomically $ writeTQueue connReplies (Failed disconnEx)
+  mTid <- swapMVar connReaderThread Nothing
+  CC.disconnect connCtx
+  maybe (pure ()) killThread mTid
 
 -- |Write the request to the socket output buffer, without actually sending.
 --  The 'Handle' is 'hFlush'ed when reading replies from the 'connCtx'.
 send :: Connection -> S.ByteString -> IO ()
-send Conn{..} s = do
-  sendHook hooks (CC.send connCtx) s
+send Conn{..} requestData = do
+  slot <- newEmptyTMVarIO
+  closed <- atomically $ readTVar connClosed
+  when closed CC.errConnClosed
+  atomically $ do
+    pending <- readTVar connPendingCnt
+    writeTQueue connReplies (Await slot)
+    writeTQueue connPending slot
+    writeTVar connPendingCnt (pending + 1)
 
-  -- Signal that we expect one more reply from Redis.
-  n <- atomicModifyIORef' connPendingCnt $ \n -> let n' = n+1 in (n', n')
-  -- Limit the "pipeline length". This is necessary in long pipelines, to avoid
-  -- thunk build-up, and thus space-leaks.
-  -- TODO find smallest max pending with good-enough performance.
-  when (n >= 1000) $ do
-    -- Force oldest pending reply.
-    r:_ <- readIORef connPending
-    r `seq` return ()
+  sent <- try (sendHook hooks (CC.send connCtx) requestData)
+  case sent of
+    Right () -> pure ()
+    Left ex -> do
+      atomically $ do
+        _ <- tryPutTMVar slot (Left ex)
+        pure ()
+      throwIO (ex :: SomeException)
 
--- |Take a reply-thunk from the list of future replies.
+-- |Take a reply-thunk from future replies.
+--
+-- This function keeps lazy waiting semantics for request-bound replies by
+-- returning a thunk that blocks only when evaluated.
 recv :: Connection -> IO Reply
 recv Conn{..} =
   receiveHook hooks $ do
-    (r:rs) <- readIORef connReplies
-    writeIORef connReplies rs
-    return r
+    item <- atomically $ readTQueue connReplies
+    case item of
+      Ready r -> pure r
+      Failed ex -> do
+        atomically $ writeTQueue connReplies (Failed ex)
+        throwIO ex
+      Await slot -> unsafeInterleaveIO $ do
+        result <- atomically (takeTMVar slot)
+        atomically $ modifyTVar' connPendingCnt (\n -> max 0 (n - 1))
+        case result of
+          Left ex -> throwIO ex
+          Right r -> pure r
 
--- | Flush the socket.  Normally, the socket is flushed in 'recv' (actually 'conGetReplies'), but
--- for the multithreaded pub/sub code, the sending thread needs to explicitly flush the subscription
--- change requests.
+-- | Flush the socket. Normally, the socket is flushed by the reader loop,
+-- but for the multithreaded pub/sub code, the sending thread needs to
+-- explicitly flush subscription change requests.
 flush :: Connection -> IO ()
 flush Conn{..} = CC.flush connCtx
 
--- |Send a request and receive the corresponding reply
+-- |Send a request and receive the corresponding reply.
 request :: Connection -> S.ByteString -> IO Reply
 request conn req = send conn req >> recv conn
 
--- |A list of all future 'Reply's of the 'Connection'.
---
---  The spine of the list can be evaluated without forcing the replies.
---
---  Evaluating/forcing a 'Reply' from the list will 'unsafeInterleaveIO' the
---  reading and parsing from the 'connCtx'. To ensure correct ordering, each
---  Reply first evaluates (and thus reads from the network) the previous one.
---
---  'unsafeInterleaveIO' only evaluates it's result once, making this function
---  thread-safe. 'Handle' as implemented by GHC is also threadsafe, it is safe
---  to call 'hFlush' here. The list constructor '(:)' must be called from
---  /within/ unsafeInterleaveIO, to keep the replies in correct order.
-connGetReplies :: Connection -> IO [Reply]
-connGetReplies conn@Conn{..} = go S.empty (SingleLine "previous of first")
+readerMain :: Connection -> IO ()
+readerMain conn = loop S.empty `catch` onReaderError
   where
-    go rest previous = do
-      -- lazy pattern match to actually delay the receiving
-      ~(r, rest') <- unsafeInterleaveIO $ do
-        -- Force previous reply for correct order.
-        previous `seq` return ()
-        scanResult <- Scanner.scanWith readMore reply rest
-        case scanResult of
-          Scanner.Fail{}       -> CC.errConnClosed
-          Scanner.More{}    -> error "Hedis: parseWith returned Partial"
-          Scanner.Done rest' r -> do
-            -- r is the same as 'head' of 'connPending'. Since we just
-            -- received r, we remove it from the pending list.
-            atomicModifyIORef' connPending $ \case
-               (_:rs) -> (rs, ())
-               [] -> error "Hedis: impossible happened parseWith missing value that it just received"
-            -- We now expect one less reply from Redis. We don't count to
-            -- negative, which would otherwise occur during pubsub.
-            atomicModifyIORef' connPendingCnt $ \n -> (max 0 (n-1), ())
-            return (r, rest')
-      rs <- unsafeInterleaveIO (go rest' r)
-      return (r:rs)
+    loop rest = do
+      (r, rest') <- readNextReply conn rest
+      assigned <- assignPendingReply conn r
+      unless assigned $ atomically $ writeTQueue (connReplies conn) (Ready r)
+      loop rest'
 
-    readMore = CC.ioErrorToConnLost $ do
-      flush conn
-      CC.recv connCtx
+    onReaderError :: SomeException -> IO ()
+    onReaderError ex = do
+      atomically $ writeTVar (connClosed conn) True
+      failPendingSlots conn ex
+      atomically $ writeTQueue (connReplies conn) (Failed ex)
+
+assignPendingReply :: Connection -> Reply -> IO Bool
+assignPendingReply Conn{..} receivedReply = go
+  where
+    go = atomically (tryReadTQueue connPending) >>= \case
+      Nothing -> pure False
+      Just slot -> do
+        assigned <- atomically $ tryPutTMVar slot (Right receivedReply)
+        if assigned then pure True else go
+
+failPendingSlots :: Connection -> SomeException -> IO ()
+failPendingSlots Conn{..} ex = do
+  let go = atomically (tryReadTQueue connPending) >>= \case
+        Nothing -> pure ()
+        Just slot -> do
+          atomically $ do
+            _ <- tryPutTMVar slot (Left ex)
+            pure ()
+          go
+  go
+
+readNextReply :: Connection -> S.ByteString -> IO (Reply, S.ByteString)
+readNextReply conn rest = do
+  scanResult <- Scanner.scanWith (readMore conn) reply rest
+  case scanResult of
+    Scanner.Fail{} -> CC.errConnClosed
+    Scanner.More{} -> error "Hedis: parseWith returned Partial"
+    Scanner.Done rest' r -> pure (r, rest')
+
+readMore :: Connection -> IO S.ByteString
+readMore conn@Conn{..} = CC.ioErrorToConnLost $ do
+  flush conn
+  CC.recv connCtx
