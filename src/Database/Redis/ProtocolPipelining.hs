@@ -52,9 +52,6 @@ data Connection = Conn
   , hooks            :: Hooks
   }
 
-maxPendingReplies :: Int
-maxPendingReplies = 1000
-
 mkConn :: CC.ConnectionContext -> Hooks -> IO Connection
 mkConn connCtx hooks = do
   connReplies <- newTQueueIO
@@ -96,8 +93,10 @@ disconnect conn@Conn{..} = do
   failPendingSlots conn disconnEx
   atomically $ writeTQueue connReplies (Failed disconnEx)
   mTid <- swapMVar connReaderThread Nothing
-  CC.disconnect connCtx
+  -- Important: stop reader first, then close context. Otherwise reader may keep
+  -- the handle MVar locked while disconnect waits, causing deadlocks.
   maybe (pure ()) killThread mTid
+  CC.disconnect connCtx
 
 -- |Write the request to the socket output buffer, without actually sending.
 --  The 'Handle' is 'hFlush'ed when reading replies from the 'connCtx'.
@@ -114,7 +113,7 @@ send Conn{..} requestData = do
 
   sent <- try (sendHook hooks (CC.send connCtx) requestData)
   case sent of
-    Right () -> pure ()
+    Right () -> return ()
     Left ex -> do
       atomically $ do
         _ <- tryPutTMVar slot (Left ex)
