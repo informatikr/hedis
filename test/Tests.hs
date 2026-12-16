@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP, OverloadedStrings, RecordWildCards, LambdaCase, OverloadedLists, TypeApplications #-}
+{-# LANGUAGE CPP, OverloadedStrings, RecordWildCards, LambdaCase, OverloadedLists, ScopedTypeVariables, TypeApplications #-}
 module Tests where
 
 
@@ -45,11 +45,11 @@ withTimeLimit name limit act = do
 
 testCase :: String -> Redis () -> Test
 testCase name r conn = Test.testCase name $ do
-    withTimeLimit name 0.5 $ runRedis conn $ flushdb >>=? Ok >> r
+    withTimeLimit name 0.5 $ runRedis conn $ flushall >>=? Ok >> r
 
 testCaseIfExists :: ByteString -> String -> Redis () -> Test
 testCaseIfExists cmd name r conn = Test.testCase name $ do
-    withTimeLimit name 0.5 $ do
+    withTimeLimit name 0.5 $ d
         cmdExists <- runRedis conn $ commandExists cmd
         if cmdExists
             then void $ runRedis conn $ flushdb >>=? Ok >> r
