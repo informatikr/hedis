@@ -103,9 +103,9 @@ disconnect conn@Conn{..} = do
 send :: Connection -> S.ByteString -> IO ()
 send Conn{..} requestData = do
   slot <- newEmptyTMVarIO
-  closed <- atomically $ readTVar connClosed
-  when closed CC.errConnClosed
   atomically $ do
+    closed <- readTVar connClosed
+    when closed $ throwSTM CC.ConnectionLost
     pending <- readTVar connPendingCnt
     writeTQueue connReplies (Await slot)
     writeTQueue connPending slot
@@ -134,6 +134,7 @@ recv Conn{..} =
         atomically $ writeTQueue connReplies (Failed ex)
         throwIO ex
       Await slot -> unsafeInterleaveIO $ do
+        CC.ioErrorToConnLost (CC.flush connCtx)
         result <- atomically (takeTMVar slot)
         atomically $ modifyTVar' connPendingCnt (\n -> max 0 (n - 1))
         case result of
