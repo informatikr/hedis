@@ -17,11 +17,12 @@
 --
 module Database.Redis.ProtocolPipelining (
   Connection,
-  connect, connectWithHooks, beginReceiving, disconnect, request, send, recv, flush, fromCtx, fromCtxWithHooks, hooks
+  connect, connectWithHooks, beginReceiving, disconnect, request, send, recv, flush, fromCtx, fromCtxWithHooks, withCtx, withCtxWithHooks, hooks
 ) where
 
 import           Prelude
 import           Control.Concurrent (ThreadId, forkIO, killThread)
+import           Control.Concurrent.Async (withAsync)
 import           Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, swapMVar)
 import           Control.Concurrent.STM
 import           Control.Exception (SomeException, bracketOnError, catch, throwIO, toException, try)
@@ -66,6 +67,16 @@ fromCtx ctx = mkConn ctx defaultHooks
 
 fromCtxWithHooks :: CC.ConnectionContext -> Hooks -> IO Connection
 fromCtxWithHooks ctx h = mkConn ctx h
+
+-- |Borrow a context, stopping its reader before returning without closing it.
+-- Lazy replies must be evaluated inside the action.
+withCtx :: CC.ConnectionContext -> (Connection -> IO a) -> IO a
+withCtx ctx = withCtxWithHooks ctx defaultHooks
+
+withCtxWithHooks :: CC.ConnectionContext -> Hooks -> (Connection -> IO a) -> IO a
+withCtxWithHooks ctx h action = do
+  conn <- fromCtxWithHooks ctx h
+  withAsync (readerMain conn) $ \_ -> action conn
 
 connect :: CC.ConnectAddr -> Maybe Int -> Maybe TLS.ClientParams -> IO Connection
 connect connectAddr timeoutOpt mTlsParams = connectWithHooks connectAddr timeoutOpt mTlsParams defaultHooks

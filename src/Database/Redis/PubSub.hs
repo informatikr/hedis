@@ -682,9 +682,8 @@ pubSubForever (Connection.ClusteredConnection _ pool) ctrl onInitialLoad = withR
     nodeConn <- case masterNodeConns of
       [] -> ioError $ userError "Hedis: clustered pubSubForever requires at least one master node"
       x:_ -> pure x
-    rawConn <- PP.fromCtxWithHooks (Cluster.nodeConnectionContext nodeConn) (Cluster.hooks clusterConn)
-    PP.beginReceiving rawConn
-    pubSubForeverOnConn rawConn ctrl onInitialLoad
+    PP.withCtxWithHooks (Cluster.nodeConnectionContext nodeConn) (Cluster.hooks clusterConn) $ \rawConn ->
+        pubSubForeverOnConn rawConn ctrl onInitialLoad
 
 pubSubForeverOnConn :: PP.Connection -> PubSubController -> IO () -> IO ()
 pubSubForeverOnConn rawConn ctrl onInitialLoad = do
@@ -792,9 +791,8 @@ withPubSub (Connection.ClusteredConnection _ pool) chans pchans f = withResource
     nodeConn <- case masterNodeConns of
       [] -> ioError $ userError "Hedis: clustered withPubSub requires at least one master node"
       x:_ -> pure x
-    rawConn <- PP.fromCtxWithHooks (Cluster.nodeConnectionContext nodeConn) (Cluster.hooks clusterConn)
-    PP.beginReceiving rawConn
-    newTChanIO >>= \messageChan -> withPubSubOnConn messageChan chans pchans rawConn f
+    PP.withCtxWithHooks (Cluster.nodeConnectionContext nodeConn) (Cluster.hooks clusterConn) $ \rawConn ->
+        newTChanIO >>= \messageChan -> withPubSubOnConn messageChan chans pchans rawConn f
 
 withPubSubOnConn :: TChan Message -> [ByteString] -> [ByteString] -> PP.Connection -> (STM Message -> IO r) -> IO r
 withPubSubOnConn messageChan chans pchans rawConn f = do

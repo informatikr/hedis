@@ -7,7 +7,7 @@ import Control.Applicative
 import Data.Monoid (mappend)
 #endif
 import qualified Control.Concurrent.Async as Async
-import Control.Exception (try)
+import Control.Exception (bracket, try)
 import Control.Concurrent
 import Control.Monad
 import Control.Monad.Trans
@@ -15,7 +15,7 @@ import Control.Monad.Trans.Except
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as Char8
-import Data.Either (isRight)
+import Data.Either (isLeft, isRight)
 import qualified Data.List as L
 import qualified Data.List.NonEmpty as NE
 import Data.Time
@@ -25,8 +25,13 @@ import qualified Test.Framework.Providers.HUnit as Test (testCase)
 import qualified Test.HUnit as HUnit
 import qualified Test.HUnit.Lang as HUnit.Lang
 import Network.Socket (PortNumber)
+import qualified Network.Socket as Socket
+import System.IO (IOMode(ReadWriteMode), hClose, hFlush)
+import System.Timeout (timeout)
 
 import Database.Redis
+import qualified Database.Redis.ConnectionContext as CC
+import qualified Database.Redis.ProtocolPipelining as PP
 import Data.Either (fromRight)
 
 ------------------------------------------------------------------------------
@@ -111,8 +116,29 @@ isHotkeysInactiveReply _ = False
 testsMisc :: [Test]
 testsMisc =
     [ testConstantSpacePipelining, testForceErrorReply, testPipelining
-    , testEvalReplies, testGeo, testWaitCommands
+    , testEvalReplies, testGeo, testWaitCommands, testBorrowedContext
     ]
+
+testBorrowedContext :: Test
+testBorrowedContext _ = Test.testCase "borrowed context reader cleanup" $
+    forM_ ([False, True] :: [Bool]) $ \failAction ->
+        bracket openHandles closeHandles $ \(client, server) -> do
+            let ctx = CC.NormalHandle client
+            result <- timeout 1000000 $ try @IOError $ PP.withCtx ctx $ \conn -> do
+                BS.hPut server "+OK\r\n"
+                hFlush server
+                PP.recv conn >>= HUnit.assertEqual "borrowed reply" (SingleLine "OK")
+                when failAction $ ioError $ userError "borrowed action failed"
+            HUnit.assertEqual "action completed" (Just failAction) (isLeft <$> result)
+            BS.hPut server "+PONG\r\n"
+            hFlush server
+            reply <- timeout 1000000 $ BS.hGet client 7
+            HUnit.assertEqual "shared context remains usable" (Just "+PONG\r\n") reply
+  where
+    openHandles = do
+        (client, server) <- Socket.socketPair Socket.AF_UNIX Socket.Stream Socket.defaultProtocol
+        (,) <$> Socket.socketToHandle client ReadWriteMode <*> Socket.socketToHandle server ReadWriteMode
+    closeHandles (client, server) = hClose client >> hClose server
 
 testConstantSpacePipelining :: Test
 testConstantSpacePipelining = testCase "constant-space pipelining" $ do
