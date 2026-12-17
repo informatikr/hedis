@@ -34,16 +34,37 @@ import Data.Either (fromRight)
 --
 type Test = Connection -> Test.Test
 
+withTimeLimit :: String -> NominalDiffTime -> IO a -> IO a
+withTimeLimit name limit act = do
+    start <- getCurrentTime
+    result <- act
+    deltaT <- fmap (`diffUTCTime` start) getCurrentTime
+    when (deltaT > limit) $
+        putStrLn $ name ++ ": " ++ show deltaT
+    pure result
+
 testCase :: String -> Redis () -> Test
 testCase name r conn = Test.testCase name $ do
-    withTimeLimit 0.5 $ runRedis conn $ flushdb >>=? Ok >> r
+    withTimeLimit name 0.5 $ runRedis conn $ flushdb >>=? Ok >> r
+
+testCaseIfExists :: ByteString -> String -> Redis () -> Test
+testCaseIfExists cmd name r conn = Test.testCase name $ do
+    withTimeLimit name 0.5 $ do
+        cmdExists <- runRedis conn $ commandExists cmd
+        if cmdExists
+            then void $ runRedis conn $ flushdb >>=? Ok >> r
+            else putStrLn $ name ++ ": skipped no extension"
+
+commandExists :: ByteString -> Redis Bool
+commandExists cmd = do
+    reply <- sendRequest ["COMMAND", "INFO", cmd] :: Redis (Either Reply Reply)
+    pure $ case reply of
+        Right (MultiBulk (Just (entry:_))) -> not (isMissingCommandInfo entry)
+        _ -> False
   where
-    withTimeLimit limit act = do
-        start <- getCurrentTime
-        _ <- act
-        deltaT <-fmap (`diffUTCTime` start) getCurrentTime
-        when (deltaT > limit) $
-            putStrLn $ name ++ ": " ++ show deltaT
+    isMissingCommandInfo (Bulk Nothing) = True
+    isMissingCommandInfo (MultiBulk Nothing) = True
+    isMissingCommandInfo _ = False
 
 (>>=?) :: (Eq a, Show a) => Redis (Either Reply a) -> a -> Redis ()
 redis >>=? expected = redis >>@? (expected HUnit.@=?)
@@ -666,7 +687,7 @@ testHyperLogLog = testCase "hyperloglog" $ do
 -- Bloom Filters
 --
 testBloomFilter :: Test
-testBloomFilter = testCase "bloom filter" $ do
+testBloomFilter = testCaseIfExists "BF.ADD" "bloom filter" $ do
     liftIO $ putStrLn "Testing bloom filter with default parameters..."
     bfadd "bf1" "observation1" >>=? True
     liftIO $ putStrLn "Testing bloom filter info commands..."
@@ -736,7 +757,7 @@ testBloomFilter = testCase "bloom filter" $ do
 -- Count-Min Sketches
 --
 testCountMinSketch :: Test
-testCountMinSketch = testCase "count-min sketch" $ do
+testCountMinSketch = testCaseIfExists "CMS.INITBYDIM" "count-min sketch" $ do
     cmsinitbydim "cms1" 20 5 >>=? Ok
     cmsinfo "cms1" >>=? CMSInfo
         { cmsInfoWidth = 20
@@ -774,7 +795,7 @@ testCountMinSketch = testCase "count-min sketch" $ do
 -- Top-K
 --
 testTopk :: Test
-testTopk = testCase "topk" $ do
+testTopk = testCaseIfExists "TOPK.COUNT" "topk" $ do
     topkReserve "topk1" 3 50 5 0.9 >>=? Ok
     topkInfo "topk1" >>=? TopkInfo
         { topkInfoK = 3
@@ -808,7 +829,7 @@ testTopk = testCase "topk" $ do
 -- T-Digest
 --
 testTdigest :: Test
-testTdigest = testCase "tdigest" $ do
+testTdigest = testCaseIfExists "TDIGEST.CREATE" "tdigest" $ do
     tdigestCreate "td1" >>=? Ok
     tdigestAdd "td1" (1 NE.:| [2, 3, 4, 5]) >>=? Ok
 
@@ -887,7 +908,7 @@ testTdigest = testCase "tdigest" $ do
 -- TimeSeries
 --
 testTs :: Test
-testTs = testCase "timeseries" $ do
+testTs = testCaseIfExists "TS.CREATE" "timeseries" $ do
     tsCreateOpts "ts:series" defaultTsCreateOpts
         { tsCreateRetention = Just 100000
         , tsCreateEncoding = Just TsCompressed
@@ -993,7 +1014,7 @@ testTs = testCase "timeseries" $ do
 -- RedisJSON
 --
 testJSON :: Test
-testJSON = testCase "json" $ do
+testJSON = testCaseIfExists "JSON.SET" "json" $ do
     jsonSet "json:doc" "$"
         "{\"name\":\"base\",\"numbers\":[1,2],\"enabled\":true,\"nested\":{\"inner\":5},\"remove\":\"gone\"}" >>=? Just Ok
 
@@ -1155,7 +1176,7 @@ testJSON = testCase "json" $ do
 -- Cuckoo Filters
 --
 testCuckooFilter :: Test
-testCuckooFilter = testCase "cuckoo filter" $ do
+testCuckooFilter = testCaseIfExists "CF.ADD" "cuckoo filter" $ do
     cfreserveOpts "cf" 1000 defaultCFReserveOpts
         { cfReserveBucketSize = Just 4
         , cfReserveMaxIterations = Just 50
