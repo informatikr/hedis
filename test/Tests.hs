@@ -58,9 +58,9 @@ testCaseIfExists cmd name r conn = Test.testCase name $ do
 commandExists :: ByteString -> Redis Bool
 commandExists cmd = do
     reply <- sendRequest ["COMMAND", "INFO", cmd] :: Redis (Either Reply Reply)
-    pure $ case reply of
-        Right (MultiBulk (Just (entry:_))) -> not (isMissingCommandInfo entry)
-        _ -> False
+    liftIO $ case reply of
+        Right (MultiBulk (Just (entry:_))) -> pure $ not (isMissingCommandInfo entry)
+        unexpected -> HUnit.assertFailure ("Unexpected COMMAND INFO reply: " ++ show unexpected) >> pure False
   where
     isMissingCommandInfo (Bulk Nothing) = True
     isMissingCommandInfo (MultiBulk Nothing) = True
