@@ -136,7 +136,7 @@ rawSendCmd _ DoNothing = return ()
 rawSendCmd conn cmd    =
   let hook = Core.sendPubSubHook $ PP.hooks conn
       msg = redisCmd cmd : changes cmd
-  in hook (PP.send conn . renderRequest) msg
+  in hook (PP.sendPubSub conn . renderRequest) msg
 
 plusChangeCnt :: Cmd a b -> Int -> Int
 plusChangeCnt DoNothing = id
@@ -802,15 +802,15 @@ withPubSubOnConn messageChan chans pchans rawConn f = do
   where
     subscribeAll = do
         forM_ (NE.nonEmpty chans) \ne_chans ->
-            PP.send rawConn $ renderRequest ("SUBSCRIBE" : NE.toList ne_chans)
+            PP.sendPubSub rawConn $ renderRequest ("SUBSCRIBE" : NE.toList ne_chans)
         forM_ (NE.nonEmpty pchans) \ne_pchans ->
-            PP.send rawConn $ renderRequest ("PSUBSCRIBE" : NE.toList ne_pchans)
+            PP.sendPubSub rawConn $ renderRequest ("PSUBSCRIBE" : NE.toList ne_pchans)
         PP.flush rawConn
     unsubscribeAll = do
         forM_ (NE.nonEmpty chans) \ne_chans ->
-            PP.send rawConn $ renderRequest ("UNSUBSCRIBE" : NE.toList ne_chans)
+            PP.sendPubSub rawConn $ renderRequest ("UNSUBSCRIBE" : NE.toList ne_chans)
         forM_ (NE.nonEmpty pchans) \ne_pchans ->
-            PP.send rawConn $ renderRequest ("PUNSUBSCRIBE" : NE.toList ne_pchans)
+            PP.sendPubSub rawConn $ renderRequest ("PUNSUBSCRIBE" : NE.toList ne_pchans)
         PP.flush rawConn
     lThread = fix \next -> do
         msg <- PP.recv rawConn

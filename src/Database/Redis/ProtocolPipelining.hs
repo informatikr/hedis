@@ -1,5 +1,6 @@
-{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
 
 -- |A module for automatic, optimal protocol pipelining.
@@ -17,7 +18,7 @@
 --
 module Database.Redis.ProtocolPipelining (
   Connection,
-  connect, connectWithHooks, beginReceiving, disconnect, request, send, recv, flush, fromCtx, fromCtxWithHooks, withCtx, withCtxWithHooks, hooks
+  connect, connectWithHooks, beginReceiving, disconnect, request, send, sendPubSub, recv, flush, fromCtx, fromCtxWithHooks, withCtx, withCtxWithHooks, hooks
 ) where
 
 import           Prelude
@@ -109,26 +110,36 @@ disconnect conn@Conn{..} = do
   maybe (pure ()) killThread mTid
   CC.disconnect connCtx
 
+send :: Connection -> S.ByteString -> IO ()
+send = sendInternal NormalMsg
+
+sendPubSub :: Connection -> S.ByteString -> IO ()
+sendPubSub = sendInternal PubSubMsg
+
+data MsgType = NormalMsg | PubSubMsg
+
 -- |Write the request to the socket output buffer, without actually sending.
 --  The 'Handle' is 'hFlush'ed when reading replies from the 'connCtx'.
-send :: Connection -> S.ByteString -> IO ()
-send Conn{..} requestData = do
-  slot <- newEmptyTMVarIO
+sendInternal :: MsgType -> Connection -> S.ByteString -> IO ()
+sendInternal msgType conn@Conn{..} requestData = do
   atomically $ do
     closed <- readTVar connClosed
     when closed $ throwSTM CC.ConnectionLost
-    pending <- readTVar connPendingCnt
-    writeTQueue connReplies (Await slot)
-    writeTQueue connPending slot
-    writeTVar connPendingCnt (pending + 1)
+    case msgType of
+        NormalMsg -> do
+            slot <- newEmptyTMVar
+            pending <- readTVar connPendingCnt
+            writeTQueue connReplies (Await slot)
+            writeTQueue connPending slot
+            let !p = pending + 1
+            writeTVar connPendingCnt p
+        PubSubMsg ->  return ()
 
   sent <- try (sendHook hooks (CC.send connCtx) requestData)
   case sent of
     Right () -> return ()
     Left ex -> do
-      atomically $ do
-        _ <- tryPutTMVar slot (Left ex)
-        pure ()
+      failConnection conn ex
       throwIO (ex :: SomeException)
 
 -- |Take a reply-thunk from future replies.
@@ -163,28 +174,32 @@ request :: Connection -> S.ByteString -> IO Reply
 request conn req = send conn req >> recv conn
 
 readerMain :: Connection -> IO ()
-readerMain conn = loop S.empty `catch` onReaderError
+readerMain conn@Conn{..} = loop S.empty `catch` failConnection conn
   where
     loop rest = do
-      (r, rest') <- readNextReply conn rest
-      assigned <- assignPendingReply conn r
-      unless assigned $ atomically $ writeTQueue (connReplies conn) (Ready r)
-      loop rest'
+        (r, rest') <- readNextReply conn rest
+        atomically $ dispatchReply r
+        loop rest'
+    dispatchReply r = do
+        closed <- readTVar connClosed
+        unless (closed) $ do
+            tryReadTQueue connPending >>= \case
+                -- This is code is only OK in a RESP2, when the connection
+                -- is either in pubsub or normal mode. For RESP3 dispatch should
+                -- happen based on the message structure
+                Nothing -> writeTQueue connReplies (Ready r)
+                Just slot -> do
+                    putTMVar slot (Right r)
+                    modifyTVar' connPendingCnt (subtract 1)
 
-    onReaderError :: SomeException -> IO ()
-    onReaderError ex = do
-      atomically $ writeTVar (connClosed conn) True
-      failPendingSlots conn ex
-      atomically $ writeTQueue (connReplies conn) (Failed ex)
-
-assignPendingReply :: Connection -> Reply -> IO Bool
-assignPendingReply Conn{..} receivedReply = go
-  where
-    go = atomically (tryReadTQueue connPending) >>= \case
-      Nothing -> pure False
-      Just slot -> do
-        assigned <- atomically $ tryPutTMVar slot (Right receivedReply)
-        if assigned then pure True else go
+failConnection :: Connection -> SomeException -> IO ()
+failConnection Conn{..} ex = atomically $ do
+    closed <- readTVar connClosed
+    unless closed $ do
+        writeTVar connClosed True
+        slots <- flushTQueue connPending
+        forM_ slots $ \slot -> do
+          tryPutTMVar slot (Left ex)
 
 failPendingSlots :: Connection -> SomeException -> IO ()
 failPendingSlots Conn{..} ex = do

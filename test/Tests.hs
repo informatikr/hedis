@@ -54,7 +54,7 @@ testCase name r conn = Test.testCase name $ do
 
 testCaseIfExists :: ByteString -> String -> Redis () -> Test
 testCaseIfExists cmd name r conn = Test.testCase name $ do
-    withTimeLimit name 0.5 $ d
+    withTimeLimit name 0.5 $ do
         cmdExists <- runRedis conn $ commandExists cmd
         if cmdExists
             then void $ runRedis conn $ flushdb >>=? Ok >> r
