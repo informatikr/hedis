@@ -207,8 +207,8 @@ jobs:
 
           mkdir -p /etc/apt/keyrings
 
-          curl -fsSL https://packages.redis.io/gpg \
-            | gpg --dearmor -o /etc/apt/keyrings/redis-archive-keyring.gpg
+          curl -fsSL https://packages.redis.io/keys/deb \
+            | gpg --dearmor --yes -o /etc/apt/keyrings/redis-archive-keyring.gpg
 
           chmod 644 /etc/apt/keyrings/redis-archive-keyring.gpg
 
