@@ -156,8 +156,11 @@ recv Conn{..} =
         atomically $ writeTQueue connReplies (Failed ex)
         throwIO ex
       Await slot -> unsafeInterleaveIO $ do
-        CC.ioErrorToConnLost (CC.flush connCtx)
-        result <- atomically (takeTMVar slot)
+        result <- atomically (tryTakeTMVar slot) >>= \case
+          Just ready -> pure ready
+          Nothing -> do
+            CC.ioErrorToConnLost (CC.flush connCtx)
+            atomically (takeTMVar slot)
         atomically $ modifyTVar' connPendingCnt (\n -> max 0 (n - 1))
         case result of
           Left ex -> throwIO ex
