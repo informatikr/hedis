@@ -200,6 +200,7 @@ failConnection Conn{..} ex = atomically $ do
     closed <- readTVar connClosed
     unless closed $ do
         writeTVar connClosed True
+        writeTQueue connReplies (Failed ex)
         slots <- flushTQueue connPending
         forM_ slots $ \slot -> do
           tryPutTMVar slot (Left ex)
