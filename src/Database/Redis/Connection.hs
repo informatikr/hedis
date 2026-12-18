@@ -302,9 +302,8 @@ shardMapFromClusterSlotsResponse ClusterSlotsResponse{..} = ShardMap <$> foldr m
 refreshShardMap :: Cluster.Connection -> IO ShardMap
 refreshShardMap Cluster.Connection{connectionNodes=nodeConns} = do
     let Cluster.NodeConnection{nodeConnectionContext=ctx} = head $ HM.elems nodeConns
-    pipelineConn <- PP.fromCtx ctx
-    _ <- PP.beginReceiving pipelineConn
-    slotsResponse <- runRedisInternal pipelineConn clusterSlots
+    slotsResponse <- PP.withCtx ctx $ \pipelineConn ->
+        runRedisInternal pipelineConn clusterSlots
     case slotsResponse of
         Left e -> throwIO $ ClusterConnectError e
         Right slots -> shardMapFromClusterSlotsResponse slots

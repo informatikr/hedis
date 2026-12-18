@@ -136,7 +136,7 @@ rawSendCmd _ DoNothing = return ()
 rawSendCmd conn cmd    =
   let hook = Core.sendPubSubHook $ PP.hooks conn
       msg = redisCmd cmd : changes cmd
-  in hook (PP.send conn . renderRequest) msg
+  in hook (PP.sendPubSub conn . renderRequest) msg
 
 plusChangeCnt :: Cmd a b -> Int -> Int
 plusChangeCnt DoNothing = id
@@ -682,9 +682,8 @@ pubSubForever (Connection.ClusteredConnection _ pool) ctrl onInitialLoad = withR
     nodeConn <- case masterNodeConns of
       [] -> ioError $ userError "Hedis: clustered pubSubForever requires at least one master node"
       x:_ -> pure x
-    rawConn <- PP.fromCtxWithHooks (Cluster.nodeConnectionContext nodeConn) (Cluster.hooks clusterConn)
-    PP.beginReceiving rawConn
-    pubSubForeverOnConn rawConn ctrl onInitialLoad
+    PP.withCtxWithHooks (Cluster.nodeConnectionContext nodeConn) (Cluster.hooks clusterConn) $ \rawConn ->
+        pubSubForeverOnConn rawConn ctrl onInitialLoad
 
 pubSubForeverOnConn :: PP.Connection -> PubSubController -> IO () -> IO ()
 pubSubForeverOnConn rawConn ctrl onInitialLoad = do
@@ -792,9 +791,8 @@ withPubSub (Connection.ClusteredConnection _ pool) chans pchans f = withResource
     nodeConn <- case masterNodeConns of
       [] -> ioError $ userError "Hedis: clustered withPubSub requires at least one master node"
       x:_ -> pure x
-    rawConn <- PP.fromCtxWithHooks (Cluster.nodeConnectionContext nodeConn) (Cluster.hooks clusterConn)
-    PP.beginReceiving rawConn
-    newTChanIO >>= \messageChan -> withPubSubOnConn messageChan chans pchans rawConn f
+    PP.withCtxWithHooks (Cluster.nodeConnectionContext nodeConn) (Cluster.hooks clusterConn) $ \rawConn ->
+        newTChanIO >>= \messageChan -> withPubSubOnConn messageChan chans pchans rawConn f
 
 withPubSubOnConn :: TChan Message -> [ByteString] -> [ByteString] -> PP.Connection -> (STM Message -> IO r) -> IO r
 withPubSubOnConn messageChan chans pchans rawConn f = do
@@ -804,15 +802,15 @@ withPubSubOnConn messageChan chans pchans rawConn f = do
   where
     subscribeAll = do
         forM_ (NE.nonEmpty chans) \ne_chans ->
-            PP.send rawConn $ renderRequest ("SUBSCRIBE" : NE.toList ne_chans)
+            PP.sendPubSub rawConn $ renderRequest ("SUBSCRIBE" : NE.toList ne_chans)
         forM_ (NE.nonEmpty pchans) \ne_pchans ->
-            PP.send rawConn $ renderRequest ("PSUBSCRIBE" : NE.toList ne_pchans)
+            PP.sendPubSub rawConn $ renderRequest ("PSUBSCRIBE" : NE.toList ne_pchans)
         PP.flush rawConn
     unsubscribeAll = do
         forM_ (NE.nonEmpty chans) \ne_chans ->
-            PP.send rawConn $ renderRequest ("UNSUBSCRIBE" : NE.toList ne_chans)
+            PP.sendPubSub rawConn $ renderRequest ("UNSUBSCRIBE" : NE.toList ne_chans)
         forM_ (NE.nonEmpty pchans) \ne_pchans ->
-            PP.send rawConn $ renderRequest ("PUNSUBSCRIBE" : NE.toList ne_pchans)
+            PP.sendPubSub rawConn $ renderRequest ("PUNSUBSCRIBE" : NE.toList ne_pchans)
         PP.flush rawConn
     lThread = fix \next -> do
         msg <- PP.recv rawConn
