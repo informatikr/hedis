@@ -185,7 +185,9 @@ connectWith mUsername mPassword mTlsParams commandInfos shardMapVar timeoutOpt h
         return (n, nodeConn)
 
 disconnect :: Connection -> IO ()
-disconnect Connection{connectionNodes=nodeConnMap} = uninterruptibleMask_ $ mapM_ disconnectNode (HM.elems nodeConnMap) where
+disconnect Connection{connectionNodes=nodeConnMap} = uninterruptibleMask_ $
+    -- Close every node even if closing one of them throws.
+    foldr (\x r -> disconnectNode x `finally` r) (return ()) (HM.elems nodeConnMap) where
     disconnectNode (NodeConnection nodeCtx _ _) = CC.disconnect nodeCtx
 
 -- Add a request to the current pipeline for this connection. The pipeline will
