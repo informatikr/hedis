@@ -85,6 +85,10 @@ runRedisClusteredInternal :: Cluster.Connection -> IO ShardMap -> Redis a -> IO 
 runRedisClusteredInternal connection refreshShardmapAction (Redis redis) = do
     ref <- newIORef (SingleLine "no reply yet")
     r <- runReaderT redis (ClusteredEnv refreshShardmapAction connection ref)
+    -- Evaluate last reply to keep lazy IO inside runRedis: each reply forces
+    -- its predecessors, so the whole pending pipeline is executed before the
+    -- connection is returned to the pool.
+    readIORef ref >>= (`seq` return ())
     r `seq` return r
 
 setLastReply :: Reply -> ReaderT RedisEnv IO ()
