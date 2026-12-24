@@ -15,7 +15,7 @@ import Control.Error.Util (note)
 import Data.Monoid ((<>))
 #endif
 import Data.String (fromString)
-import Database.Redis.Connection (ConnectInfo(..), defaultConnectInfo)
+import Database.Redis.Connection (ConnectInfo(..), ProtocolMode(..), defaultConnectInfo)
 import qualified Database.Redis.ConnectionContext as CC
 import Network.HTTP.Base
 import Network.URI (parseURI, uriPath, uriScheme, uriQuery, URI)
@@ -87,10 +87,13 @@ parseConnectInfo url = do
 
             let h = host uriAuth
                 dbNumPart = dropWhile (== '/') (uriPath uri)
+                query = parseSimpleQuery (T.encodeUtf8 $ fromString $ uriQuery uri)
 
             db <- if null dbNumPart
               then return $ connectDatabase defaultConnectInfo
               else note ("Invalid port: " <> dbNumPart) $ readMaybe dbNumPart
+
+            protocolMode <- parseProtocolMode (lookup "protocol" query)
 
             let finalHost = if null h
                     then case connectAddr defaultConnectInfo of
@@ -114,6 +117,7 @@ parseConnectInfo url = do
                 , connectTLSParams = case isSecure of
                      False -> Nothing
                      True -> Just $ defaultParamsClient finalHost ""
+                , connectProtocolMode = protocolMode
                 }
           where
             defaultPort = case connectAddr defaultConnectInfo of
@@ -129,10 +133,12 @@ parseConnectInfo url = do
                     Nothing -> return $ connectDatabase defaultConnectInfo
                     Just dbNumPart ->
                         note "Invalid database" $ readMaybe @Integer . T.unpack $ T.decodeUtf8 dbNumPart
+            protocolMode <- parseProtocolMode (lookup "protocol" query)
             return defaultConnectInfo
                 { connectAddr = CC.ConnectAddrUnixSocket (mkPath auth)
                 , connectAuth = C8.pack <$> (user auth)
                 , connectDatabase = (db :: Integer)
+                , connectProtocolMode = protocolMode
                 }
             where
                 mkPath auth =
@@ -140,3 +146,9 @@ parseConnectInfo url = do
                         ('/':_) -> host auth <> uriPath uri
                         _ -> '/' : host auth <> uriPath uri
                 query = parseSimpleQuery (T.encodeUtf8 $ fromString $ uriQuery uri)
+
+        parseProtocolMode :: Maybe C8.ByteString -> Either String ProtocolMode
+        parseProtocolMode Nothing = Right (connectProtocolMode defaultConnectInfo)
+        parseProtocolMode (Just "2") = Right RESP2
+        parseProtocolMode (Just "3") = Right RESP3
+        parseProtocolMode (Just bad) = Left $ "Invalid protocol: " <> C8.unpack bad <> " (expected 2 or 3)"

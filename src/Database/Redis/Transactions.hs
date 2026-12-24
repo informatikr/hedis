@@ -127,6 +127,10 @@ multiExec rtx = do
                 TxAborted
                 (either (TxError . show) TxSuccess . f . fromList)
                 rs
+        -- RESP3 parser normalizes null arrays to a generic null representation,
+        -- which we currently map to bulk nil.
+        Bulk Nothing ->
+            return TxAborted
         _ -> error $ "hedis: EXEC returned " ++ show r
 
 multi :: Redis (Either Reply Status)

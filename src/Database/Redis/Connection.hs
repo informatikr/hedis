@@ -26,6 +26,7 @@ import qualified Database.Redis.Cluster as Cluster
 import qualified Database.Redis.ConnectionContext as CC
 import Database.Redis.Commands
     ( ping
+    , hello
     , select
     , authOpts
     , defaultAuthOpts
@@ -48,6 +49,13 @@ import Database.Redis.Commands
 data Connection
     = NonClusteredConnection (Pool PP.Connection)
     | ClusteredConnection (MVar ShardMap) (Pool Cluster.Connection)
+
+-- | Negotiated wire protocol.
+--
+-- Redis defaults to RESP2. Set to 'RESP3' to issue a HELLO negotiation
+-- command during connection initialization.
+data ProtocolMode = RESP2 | RESP3
+  deriving (Eq, Show)
 
 -- |Information for connnecting to a Redis server.
 --
@@ -93,9 +101,13 @@ data ConnectInfo = ConnInfo
     -- ^ Connection hooks. See "Database.Redis.Hooks" for usage and examples.
     , connectPoolLabel      :: !T.Text
     -- ^ Label of the connection pool for instrumentation.
+    , connectProtocolMode   :: !ProtocolMode
+    -- ^ Protocol used on connection setup. 'RESP2' keeps legacy behavior,
+    --   while 'RESP3' performs HELLO negotiation.
     } deriving Show
 
 data ConnectError = ConnectAuthError Reply
+                  | ConnectHelloError Reply
                   | ConnectSelectError Reply
     deriving (Eq, Show)
 
@@ -115,6 +127,7 @@ instance Exception ConnectError
 --  connectTLSParams      = Nothing         -- Do not use TLS
 --  connectHooks          = defaultHooks    -- Do nothing
 --  connectPoolLabel      = ""              -- no label
+--  connectProtocolMode   = RESP2           -- legacy protocol mode
 -- @
 --
 defaultConnectInfo :: ConnectInfo
@@ -130,6 +143,7 @@ defaultConnectInfo = ConnInfo
     , connectTLSParams      = Nothing
     , connectHooks          = defaultHooks
     , connectPoolLabel      = ""
+    , connectProtocolMode   = RESP2
     }
 
 createConnection :: ConnectInfo -> IO PP.Connection
@@ -151,6 +165,15 @@ createConnection ConnInfo{..} = do
             case resp of
               Left r -> liftIO $ throwIO $ ConnectAuthError r
               _      -> return ()
+
+          -- HELLO RESP3 negotiation
+          when (connectProtocolMode == RESP3) $ do
+            resp <- hello
+            case resp of
+              Left r -> liftIO $ throwIO $ ConnectHelloError r
+              Right r@(Error _) -> liftIO $ throwIO $ ConnectHelloError r
+              Right _ -> return ()
+
           -- SELECT
           when (connectDatabase /= 0) $ do
             resp <- select connectDatabase
