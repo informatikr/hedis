@@ -1,5 +1,12 @@
 # Changelog for Hedis
 
+## 0.16.5
+
+- Rework of the connection handling. Instead of a lazily creating computations (to support pipelining)
+  active thread is created. Pipelining is still supported, but active connection allows support of the
+  RESP3 messages.
+- getOptsSafe - new method that provides a type safe way to read options
+
 ## 0.16.4
 
 - Various fixes in connect for all types of the connection. Thannks to Andrey Prokopenko (and Chordify)
